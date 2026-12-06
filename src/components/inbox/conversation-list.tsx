@@ -77,6 +77,7 @@ const STATUS_COLORS: Record<ConversationStatus, string> = {
 
 
 type InboxFilter = ConversationStatus | "all" | "unread";
+type SearchBy = "all" | "name" | "phone" | "message" | "notes";
 
 export function ConversationList({
   activeConversationId,
@@ -98,6 +99,7 @@ export function ConversationList({
   ], [t]);
 
   const [search, setSearch] = useState("");
+  const [searchBy, setSearchBy] = useState<SearchBy>("all");
   const [filter, setFilter] = useState<InboxFilter>("all");
   // null = "All Numbers". Otherwise only conversations that belong to
   // the selected WhatsApp connection are shown.
@@ -105,6 +107,7 @@ export function ConversationList({
     string | null
   >(null);
   const [loading, setLoading] = useState(true);
+  const [noteMatchContactIds, setNoteMatchContactIds] = useState<Set<string> | null>(null);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
   // matches if its contact carries any selected tag), consistent with
   // Broadcast audience filtering. Company is an exact match on the field.
@@ -246,7 +249,26 @@ export function ConversationList({
         const name = c.contact?.name?.toLowerCase() ?? "";
         const phone = c.contact?.phone?.toLowerCase() ?? "";
         const lastMsg = c.last_message_text?.toLowerCase() ?? "";
-        return name.includes(q) || phone.includes(q) || lastMsg.includes(q);
+        const notesText = (c.contact?.notes ?? [])
+          .map((n) => n.note_text?.toLowerCase() ?? "")
+          .join(" ");
+
+        const matchName = name.includes(q);
+        const matchPhone = phone.includes(q);
+        const matchMsg = lastMsg.includes(q);
+        const matchNotesEmbedded = notesText.includes(q);
+        const matchNotesQueried = !!(
+          noteMatchContactIds &&
+          c.contact?.id &&
+          noteMatchContactIds.has(c.contact.id)
+        );
+        const matchNotes = matchNotesEmbedded || matchNotesQueried;
+
+        if (searchBy === "name") return matchName;
+        if (searchBy === "phone") return matchPhone;
+        if (searchBy === "message") return matchMsg;
+        if (searchBy === "notes") return matchNotes;
+        return matchName || matchPhone || matchMsg || matchNotes;
       });
     }
 
@@ -255,6 +277,8 @@ export function ConversationList({
     conversations,
     filter,
     search,
+    searchBy,
+    noteMatchContactIds,
     selectedTagIds,
     selectedCompany,
     selectedConnectionId,
@@ -342,6 +366,48 @@ export function ConversationList({
     []
   );
 
+  // Notes can exist on contacts not yet embedded in the loaded conversation rows.
+  // When searching notes, also query contact_notes directly so matches are reliable.
+  useEffect(() => {
+    const q = search.trim();
+    if (!q || (searchBy !== "notes" && searchBy !== "all")) {
+      setNoteMatchContactIds(null);
+      return;
+    }
+
+    const supabase = createClient();
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from("contact_notes")
+        .select("contact_id")
+        .ilike("note_text", `%${q}%`)
+        .limit(1000);
+
+      if (cancelled) return;
+      if (error) {
+        console.error("Failed to search contact notes:", {
+          message: error.message,
+          details: error.details,
+          code: error.code,
+        });
+        // Fall back to any notes already embedded on conversations.
+        setNoteMatchContactIds(null);
+        return;
+      }
+
+      const ids = new Set<string>();
+      for (const row of (data ?? []) as { contact_id: string }[]) {
+        if (row.contact_id) ids.add(row.contact_id);
+      }
+      setNoteMatchContactIds(ids);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [search, searchBy]);
+
   const handleSelect = useCallback(
     (conv: Conversation) => {
       onSelect(conv);
@@ -350,6 +416,14 @@ export function ConversationList({
   );
 
   const activeFilter = FILTER_OPTIONS.find((o) => o.value === filter);
+  const SEARCH_BY_OPTIONS: { label: string; value: SearchBy }[] = useMemo(() => [
+    { label: t("searchByAll"), value: "all" },
+    { label: t("searchByName"), value: "name" },
+    { label: t("searchByPhone"), value: "phone" },
+    { label: t("searchByMessage"), value: "message" },
+    { label: t("searchByNotes"), value: "notes" },
+  ], [t]);
+  const activeSearchBy = SEARCH_BY_OPTIONS.find((o) => o.value === searchBy);
 
   return (
     // w-full on mobile so the list occupies the whole viewport when it's
@@ -358,14 +432,36 @@ export function ConversationList({
     <div className="flex h-full w-full flex-col border-r border-border bg-card lg:w-80">
       {/* Search + Filter */}
       <div className="space-y-2 border-b border-border p-3">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={handleSearchChange}
-            placeholder={t("searchPlaceholder")}
-            className="border-border bg-muted pl-9 text-sm text-foreground placeholder-muted-foreground focus:border-primary/50"
-          />
+        <div className="flex items-center gap-1.5">
+          <div className="relative min-w-0 flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={handleSearchChange}
+              placeholder={searchBy === "notes" ? t("searchNotesPlaceholder") : t("searchPlaceholder")}
+              className="border-border bg-muted pl-9 text-sm text-foreground placeholder-muted-foreground focus:border-primary/50"
+            />
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
+              <span className="max-w-[72px] truncate">{activeSearchBy?.label ?? t("searchByAll")}</span>
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="border-border bg-popover">
+              {SEARCH_BY_OPTIONS.map((opt) => (
+                <DropdownMenuItem
+                  key={opt.value}
+                  onClick={() => setSearchBy(opt.value)}
+                  className={cn(
+                    "text-sm",
+                    searchBy === opt.value ? "text-primary" : "text-popover-foreground"
+                  )}
+                >
+                  {opt.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
         {/* Connected WhatsApp numbers - compact arrow dropdown.

@@ -124,6 +124,8 @@ export interface Contact {
   /** Hydrated by queries that embed `contact_tags(tags(*))` (e.g. the
    *  Inbox conversation list, for tag filtering). Absent otherwise. */
   tags?: Tag[];
+  /** Hydrated by queries that embed `contact_notes(*)` (e.g. Inbox search). */
+  notes?: ContactNote[];
 }
 
 export interface Tag {

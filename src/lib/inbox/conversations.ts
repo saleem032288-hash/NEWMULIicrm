@@ -1,4 +1,4 @@
-import type { Conversation, Contact, Tag } from "@/types";
+import type { Conversation, Contact, Tag, ContactNote } from "@/types";
 
 /**
  * Conversation select that embeds the contact plus its tags, so the Inbox
@@ -7,10 +7,13 @@ import type { Conversation, Contact, Tag } from "@/types";
  * flattens them onto `contact.tags`.
  */
 export const CONVERSATION_SELECT =
-  "*, contact:contacts(*, contact_tags(tags(*)))";
+  "*, contact:contacts(*, contact_tags(tags(*)), contact_notes(id, contact_id, user_id, note_text, created_at))";
 
 /** Raw shape returned by {@link CONVERSATION_SELECT} before flattening. */
-type RawContact = Contact & { contact_tags?: { tags: Tag | null }[] };
+type RawContact = Contact & {
+  contact_tags?: { tags: Tag | null }[];
+  contact_notes?: ContactNote[] | null;
+};
 type RawConversation = Omit<Conversation, "contact"> & {
   contact?: RawContact | null;
 };
@@ -24,7 +27,7 @@ export function normalizeConversation(raw: RawConversation): Conversation {
   const rawContact = raw.contact;
   if (!rawContact) return raw as Conversation;
 
-  const { contact_tags, ...contact } = rawContact;
+  const { contact_tags, contact_notes, ...contact } = rawContact;
   return {
     ...raw,
     contact: {
@@ -32,6 +35,7 @@ export function normalizeConversation(raw: RawConversation): Conversation {
       tags: (contact_tags ?? [])
         .map((ct) => ct.tags)
         .filter((t): t is Tag => t != null),
+      notes: contact_notes ?? [],
     },
   };
 }
