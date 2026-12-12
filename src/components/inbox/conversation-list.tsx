@@ -130,26 +130,22 @@ export function ConversationList({
     const supabase = createClient();
     let cancelled = false;
     (async () => {
-      try {
-        const { data, error } = await supabase
-          .from("conversation_followups")
-          .select("conversation_id")
-          .eq("is_active", true);
-        if (cancelled) return;
-        if (error) { setFollowupActiveIds(new Set()); return; }
-        const ids = new Set<string>();
-        for (const row of (data ?? []) as { conversation_id: string }[]) {
-          if (row.conversation_id) ids.add(row.conversation_id);
-        }
-        setFollowupActiveIds(ids);
-      } catch {
-        if (!cancelled) setFollowupActiveIds(new Set());
+      const { data, error } = await supabase
+        .from("conversation_followups")
+        .select("conversation_id")
+        .eq("is_active", true);
+      if (cancelled) return;
+      if (error) { setFollowupActiveIds(new Set()); return; }
+      const ids = new Set<string>();
+      for (const row of (data ?? []) as { conversation_id: string }[]) {
+        if (row.conversation_id) ids.add(row.conversation_id);
       }
+      setFollowupActiveIds(ids);
     })();
     return () => { cancelled = true; };
   }, [resyncToken, refreshNonce]);
 
-  // Realtime follow-up indicator updates (best-effort; must not affect inbox loading).
+  // Realtime follow-up indicator updates.
   useEffect(() => {
     const supabase = createClient();
     const channel = supabase
@@ -164,8 +160,8 @@ export function ConversationList({
           if (active) next.add(id); else next.delete(id);
           return next;
         });
-      });
-    try { channel.subscribe(); } catch { /* ignore */ }
+      })
+      .subscribe();
     return () => { void supabase.removeChannel(channel); };
   }, []);
 
