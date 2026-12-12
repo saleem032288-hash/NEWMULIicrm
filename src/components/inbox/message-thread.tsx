@@ -318,22 +318,56 @@ export function MessageThread({
     void loadFollowupTemplates();
   }, [followup, loadFollowupTemplates]);
 
+  const FOLLOWUP_DEFAULTS_KEY = 'wacrm_followup_defaults_v1';
+  const readFollowupDefaults = useCallback(() => {
+    try {
+      const raw = localStorage.getItem(FOLLOWUP_DEFAULTS_KEY);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      return {
+        delayHours: Number(p?.delayHours) || 1,
+        messageText: typeof p?.messageText === 'string' ? p.messageText : '',
+        templateName: typeof p?.templateName === 'string' ? p.templateName : '',
+        templateLanguage: typeof p?.templateLanguage === 'string' ? p.templateLanguage : 'en',
+      };
+    } catch { return null; }
+  }, []);
+  const writeFollowupDefaults = useCallback((v: { delayHours: number; messageText: string; templateName: string; templateLanguage: string }) => {
+    try { localStorage.setItem(FOLLOWUP_DEFAULTS_KEY, JSON.stringify(v)); } catch {}
+  }, []);
+
   const handleToggleFollowup = useCallback(async () => {
     if (!conversation || followupSaving) return;
     const nextActive = !(followup?.is_active ?? false);
     setFollowupSaving(true);
     try {
-      const res = await fetch('/api/followups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationId: conversation.id, isActive: nextActive }) });
+      let body: Record<string, unknown> = { conversationId: conversation.id, isActive: nextActive };
+      // When activating, reuse this contact's saved settings; if none, reuse last saved defaults.
+      if (nextActive) {
+        const hasSavedConfig = !!(followup?.message_text || followup?.template_name);
+        const defaults = readFollowupDefaults();
+        if (hasSavedConfig) {
+          body = { ...body, delayHours: followup?.delay_hours ?? 1, messageText: followup?.message_text ?? '', templateName: followup?.template_name ?? null, templateLanguage: followup?.template_language ?? 'en' };
+        } else if (defaults && (defaults.messageText || defaults.templateName)) {
+          body = { ...body, delayHours: defaults.delayHours, messageText: defaults.messageText, templateName: defaults.templateName || null, templateLanguage: defaults.templateName ? (defaults.templateLanguage || 'en') : null };
+        }
+      }
+      const res = await fetch('/api/followups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setFollowup(data.followup ?? null);
+      const saved = data.followup ?? null;
+      setFollowup(saved);
       toast.success(nextActive ? t('followUpActivated') : t('followUpDeactivated'));
+      // Only ask for settings on first-time setup when there is no config at all.
+      if (nextActive && saved && !saved.message_text && !saved.template_name) {
+        openFollowupSettings();
+      }
       onRefresh?.();
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'unknown error';
       toast.error(t('followUpToggleFailed', { reason }));
     } finally { setFollowupSaving(false); }
-  }, [conversation, followup?.is_active, followupSaving, onRefresh, t]);
+  }, [conversation, followup, followupSaving, onRefresh, t, openFollowupSettings, readFollowupDefaults]);
 
   const handleSaveFollowup = useCallback(async () => {
     if (!conversation || followupSaving) return;
@@ -346,13 +380,15 @@ export function MessageThread({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       setFollowup(data.followup ?? null);
+      // Remember last saved settings so next contacts can be activated with one click.
+      writeFollowupDefaults({ delayHours: followupDelay, messageText: followupMessage, templateName: followupTemplateName, templateLanguage: followupTemplateLanguage || 'en' });
       toast.success(t('followUpSaved'));
       setFollowupOpen(false);
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'unknown error';
       toast.error(t('followUpSaveFailed', { reason }));
     } finally { setFollowupSaving(false); }
-  }, [conversation, followup?.is_active, followupDelay, followupMessage, followupTemplateName, followupTemplateLanguage, followupSaving, t]);
+  }, [conversation, followup?.is_active, followupDelay, followupMessage, followupTemplateName, followupTemplateLanguage, followupSaving, t, writeFollowupDefaults]);
   const handleToggleBlock = useCallback(async () => {
     if (!contactId || blockSaving) return;
     setBlockSaving(true);
@@ -1209,12 +1245,11 @@ export function MessageThread({
                   : "text-muted-foreground hover:text-foreground",
               )}
               onClick={async (e) => {
-                // When inactive, activate immediately (one-click) and open settings.
+                // One-click activate. Settings are saved per contact; first-time setup opens settings only if no saved config exists.
                 if (!(followup?.is_active ?? false)) {
                   e.preventDefault();
                   if (!conversation || followupSaving || followupLoading) return;
                   await handleToggleFollowup();
-                  openFollowupSettings();
                 }
                 // When active, DropdownMenu opens (deactivate/settings options).
               }}
