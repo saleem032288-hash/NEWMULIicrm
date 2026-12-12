@@ -34,6 +34,19 @@ interface TemplatePickerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (template: MessageTemplate, values: TemplateSendValues) => void;
+  /**
+   * When provided, only templates belonging to this WhatsApp
+   * connection/number are shown. This keeps the picker aligned with the
+   * number the conversation is actually on (important when multiple
+   * numbers are connected).
+   */
+  connectionId?: string | null;
+  /**
+   * Fallback: when connectionId is missing on the conversation record,
+   * we resolve it from the conversation so templates stay scoped to the
+   * number this chat belongs to.
+   */
+  conversationId?: string | null;
 }
 
 function renderBodyPreview(body: string, params: string[]): string {
@@ -78,6 +91,8 @@ export function TemplatePicker({
   open,
   onOpenChange,
   onSelect,
+  connectionId,
+  conversationId,
 }: TemplatePickerProps) {
   const t = useTranslations("Inbox.templatePicker");
 
@@ -87,9 +102,32 @@ export function TemplatePicker({
   const [params, setParams] = useState<string[]>([]);
   const [headerText, setHeaderText] = useState<string>("");
   const [buttonParams, setButtonParams] = useState<Record<number, string>>({});
+  const [resolvedConnectionId, setResolvedConnectionId] = useState<string | null | undefined>(undefined);
+
+  // Resolve connection from the conversation when the prop isn't available,
+  // so templates are always scoped to the number this chat belongs to.
+  useEffect(() => {
+    if (!open) { setResolvedConnectionId(undefined); return; }
+    let cancelled = false;
+    setResolvedConnectionId(undefined); // reset to avoid showing previous number's templates
+    (async () => {
+      if (connectionId) { if (!cancelled) setResolvedConnectionId(connectionId); return; }
+      if (!conversationId) { if (!cancelled) setResolvedConnectionId(null); return; }
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("conversations")
+        .select("whatsapp_connection_id")
+        .eq("id", conversationId)
+        .maybeSingle();
+      if (!cancelled) setResolvedConnectionId((data?.whatsapp_connection_id as string | null) ?? null);
+    })();
+    return () => { cancelled = true; };
+  }, [open, connectionId, conversationId]);
 
   useEffect(() => {
     if (!open) return;
+    // Wait for connection resolution so we don't flash "all numbers" templates.
+    if (resolvedConnectionId === undefined) return;
 
     let cancelled = false;
     (async () => {
@@ -111,11 +149,20 @@ export function TemplatePicker({
       // user_id. Templates are account-owned, so filtering on the caller's
       // user_id hid templates that a teammate created — leaving them unable
       // to send approved templates in a shared account.
-      const { data, error } = await supabase
+      let query = supabase
         .from("message_templates")
         .select("*")
         .eq("status", "APPROVED")
         .order("created_at", { ascending: false });
+
+      // When the conversation is bound to a specific WhatsApp number,
+      // only show templates that belong to that number's connection.
+      // This prevents sending a template from the wrong WABA/number.
+      if (resolvedConnectionId) {
+        query = query.eq("whatsapp_connection_id", resolvedConnectionId);
+      }
+
+      const { data, error } = await query;
 
       if (cancelled) return;
       if (error) {
@@ -130,7 +177,7 @@ export function TemplatePicker({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, resolvedConnectionId]);
 
   function resetSelection() {
     setSelected(null);

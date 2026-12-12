@@ -30,6 +30,7 @@ import {
   Ban,
   Loader2,
   Trash2,
+  Clock3,
 } from "lucide-react";
 import { format, isToday, isYesterday, differenceInHours } from "date-fns";
 import { useTranslations } from "next-intl";
@@ -239,6 +240,119 @@ export function MessageThread({
       : isContactBlocked(contact?.tags)
     : false;
 
+
+  // Smart Follow-Up (per conversation/contact)
+  type FollowupState = { id?: string; is_active: boolean; delay_hours: number; message_text: string; template_name: string | null; template_language: string | null; last_inbound_at: string | null; scheduled_for: string | null; last_error: string | null; } | null;
+  const [followup, setFollowup] = useState<FollowupState>(null);
+  const [followupLoading, setFollowupLoading] = useState(false);
+  const [followupOpen, setFollowupOpen] = useState(false);
+  const [followupSaving, setFollowupSaving] = useState(false);
+  const [followupDelay, setFollowupDelay] = useState<number>(1);
+  const [followupMessage, setFollowupMessage] = useState('');
+  const [followupTemplateName, setFollowupTemplateName] = useState<string>('');
+  const [followupTemplateLanguage, setFollowupTemplateLanguage] = useState<string>('en');
+  const [followupTemplates, setFollowupTemplates] = useState<MessageTemplate[]>([]);
+  const [followupTemplatesLoading, setFollowupTemplatesLoading] = useState(false);
+
+  const loadFollowup = useCallback(async (convId: string) => {
+    setFollowupLoading(true);
+    try {
+      const res = await fetch(`/api/followups?conversationId=${encodeURIComponent(convId)}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      const f = data.followup ?? null;
+      setFollowup(f);
+      setFollowupDelay(Number(f?.delay_hours ?? 1));
+      setFollowupMessage(f?.message_text ?? '');
+      setFollowupTemplateName(f?.template_name ?? '');
+      setFollowupTemplateLanguage(f?.template_language ?? 'en');
+    } catch (err) {
+      console.error('Failed to load follow-up:', err);
+      setFollowup(null);
+    } finally { setFollowupLoading(false); }
+  }, []);
+
+  useEffect(() => {
+    if (!conversation?.id) { setFollowup(null); return; }
+    void loadFollowup(conversation.id);
+  }, [conversation?.id, loadFollowup]);
+
+  // Conversation/connection can change (different number). Reset cached templates so
+  // the picker shows templates for the current conversation's number only.
+  useEffect(() => {
+    setFollowupTemplates([]);
+  }, [conversation?.id, conversation?.whatsapp_connection_id]);
+
+  const loadFollowupTemplates = useCallback(async () => {
+    if (followupTemplatesLoading || followupTemplates.length > 0) return;
+    setFollowupTemplatesLoading(true);
+    try {
+      const supabase = createClient();
+      // Only show templates for the same WhatsApp number/connection as this conversation.
+      let connectionId = conversation?.whatsapp_connection_id ?? null;
+      if (!connectionId && conversation?.id) {
+        const { data: conv } = await supabase
+          .from('conversations')
+          .select('whatsapp_connection_id')
+          .eq('id', conversation.id)
+          .maybeSingle();
+        connectionId = (conv?.whatsapp_connection_id as string | null) ?? null;
+      }
+      let query = supabase.from('message_templates').select('*').eq('status', 'APPROVED').order('name');
+      if (connectionId) {
+        query = query.eq('whatsapp_connection_id', connectionId);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      setFollowupTemplates((data as MessageTemplate[]) || []);
+    } catch (err) { console.error('Failed to load follow-up templates:', err); }
+    finally { setFollowupTemplatesLoading(false); }
+  }, [followupTemplatesLoading, followupTemplates.length, conversation?.whatsapp_connection_id, conversation?.id]);
+
+  const openFollowupSettings = useCallback(() => {
+    setFollowupDelay(Number(followup?.delay_hours ?? 1));
+    setFollowupMessage(followup?.message_text ?? '');
+    setFollowupTemplateName(followup?.template_name ?? '');
+    setFollowupTemplateLanguage(followup?.template_language ?? 'en');
+    setFollowupOpen(true);
+    void loadFollowupTemplates();
+  }, [followup, loadFollowupTemplates]);
+
+  const handleToggleFollowup = useCallback(async () => {
+    if (!conversation || followupSaving) return;
+    const nextActive = !(followup?.is_active ?? false);
+    setFollowupSaving(true);
+    try {
+      const res = await fetch('/api/followups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationId: conversation.id, isActive: nextActive }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      setFollowup(data.followup ?? null);
+      toast.success(nextActive ? t('followUpActivated') : t('followUpDeactivated'));
+      onRefresh?.();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'unknown error';
+      toast.error(t('followUpToggleFailed', { reason }));
+    } finally { setFollowupSaving(false); }
+  }, [conversation, followup?.is_active, followupSaving, onRefresh, t]);
+
+  const handleSaveFollowup = useCallback(async () => {
+    if (!conversation || followupSaving) return;
+    setFollowupSaving(true);
+    try {
+      const res = await fetch('/api/followups', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: conversation.id, isActive: followup?.is_active ?? false, delayHours: followupDelay, messageText: followupMessage, templateName: followupTemplateName || null, templateLanguage: followupTemplateName ? (followupTemplateLanguage || 'en') : null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      setFollowup(data.followup ?? null);
+      toast.success(t('followUpSaved'));
+      setFollowupOpen(false);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'unknown error';
+      toast.error(t('followUpSaveFailed', { reason }));
+    } finally { setFollowupSaving(false); }
+  }, [conversation, followup?.is_active, followupDelay, followupMessage, followupTemplateName, followupTemplateLanguage, followupSaving, t]);
   const handleToggleBlock = useCallback(async () => {
     if (!contactId || blockSaving) return;
     setBlockSaving(true);
@@ -1080,6 +1194,56 @@ export function MessageThread({
             </button>
           )}
 
+          {/* Smart Follow-Up — per-contact toggle + settings. Placed next to
+              Reload. Inactive: one click activates (checkmark) + opens settings.
+              Active: click opens menu with Settings / Deactivate. */}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              disabled={followupSaving || followupLoading}
+              aria-label={t("followUp")}
+              title={(followup?.is_active ?? false) ? t("followUpActive") : t("followUp")}
+              className={cn(
+                "relative inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-muted disabled:opacity-60",
+                (followup?.is_active ?? false)
+                  ? "text-emerald-500 hover:text-emerald-400"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={async (e) => {
+                // When inactive, activate immediately (one-click) and open settings.
+                if (!(followup?.is_active ?? false)) {
+                  e.preventDefault();
+                  if (!conversation || followupSaving || followupLoading) return;
+                  await handleToggleFollowup();
+                  openFollowupSettings();
+                }
+                // When active, DropdownMenu opens (deactivate/settings options).
+              }}
+            >
+              {followupSaving || followupLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Clock3 className="h-3.5 w-3.5" />
+              )}
+              {(followup?.is_active ?? false) && !followupSaving && !followupLoading && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-[9px] font-bold leading-none text-white">
+                  ✓
+                </span>
+              )}
+            </DropdownMenuTrigger>
+            {(followup?.is_active ?? false) && (
+              <DropdownMenuContent align="end" className="border-border bg-popover">
+                <DropdownMenuItem onClick={openFollowupSettings} className="text-sm">
+                  <Clock3 className="mr-2 h-3.5 w-3.5" />
+                  {t("followUpTitle")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator className="bg-border" />
+                <DropdownMenuItem onClick={() => void handleToggleFollowup()} className="text-sm text-red-400">
+                  {t("followUpDeactivate")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            )}
+          </DropdownMenu>
+
           {/* Block / unblock the contact. Blocking keeps the history
               visible but stops outgoing messages (enforced server-side). */}
           <button
@@ -1361,10 +1525,70 @@ export function MessageThread({
         </DialogContent>
       </Dialog>
 
+      {/* Follow-up settings dialog */}
+      <Dialog open={followupOpen} onOpenChange={setFollowupOpen}>
+        <DialogContent className="border-border bg-card sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-foreground">
+              <Clock3 className="h-4 w-4 text-primary" />
+              {t("followUpTitle")}
+            </DialogTitle>
+            <DialogDescription>{t("followUpDesc")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between rounded-md border border-border bg-muted/30 px-3 py-2">
+              <div>
+                <p className="text-sm font-medium text-foreground">{(followup?.is_active ?? false) ? t("followUpStatusActive") : t("followUpStatusInactive")}</p>
+                <p className="text-xs text-muted-foreground">{followup?.scheduled_for ? t("followUpScheduledFor", { time: format(new Date(followup.scheduled_for), "MMM d, yyyy HH:mm") }) : t("followUpNeedsInbound")}</p>
+              </div>
+              <Button type="button" variant={(followup?.is_active ?? false) ? "secondary" : "default"} size="sm" onClick={handleToggleFollowup} disabled={followupSaving || followupLoading}>
+                {followupSaving && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+                {(followup?.is_active ?? false) ? t("followUpDeactivate") : t("followUpActivate")}
+              </Button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-foreground">{t("followUpDelayLabel")}</label>
+              <select value={String(followupDelay)} onChange={(e) => setFollowupDelay(Number(e.target.value))} className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground">
+                {[1,2,3,6,12,18,20,21,22,23].map((h) => (<option key={h} value={h}>{t("followUpHours", { hours: h })}</option>))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-foreground">{t("followUpMessageLabel")}</label>
+              <textarea value={followupMessage} onChange={(e) => setFollowupMessage(e.target.value)} placeholder={t("followUpMessagePlaceholder")} rows={4} className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground" />
+              <p className="text-[11px] text-muted-foreground">{sessionInfo.expired ? t("followUpOutside24h") : t("followUpTemplateRequiredOutside24h")}</p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-foreground">{t("followUpTemplateLabel")}</label>
+              <select value={followupTemplateName} onChange={(e) => { const name = e.target.value; setFollowupTemplateName(name); const tpl = followupTemplates.find((x) => x.name === name); if (tpl?.language) setFollowupTemplateLanguage(tpl.language); }} className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground">
+                <option value="">{t("followUpNoTemplate")}</option>
+                {followupTemplates.map((tpl) => (<option key={tpl.id} value={tpl.name}>{tpl.name} ({tpl.language})</option>))}
+              </select>
+              {followupTemplatesLoading && <p className="text-[11px] text-muted-foreground">Loading templates...</p>}
+            </div>
+            {followupTemplateName && (
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-foreground">{t("followUpTemplateLangLabel")}</label>
+                <input value={followupTemplateLanguage} onChange={(e) => setFollowupTemplateLanguage(e.target.value)} className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground" placeholder="en" />
+              </div>
+            )}
+            {followup?.last_error && <p className="rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-400">{followup.last_error}</p>}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setFollowupOpen(false)}>{t("cancel")}</Button>
+            <Button type="button" onClick={handleSaveFollowup} disabled={followupSaving}>
+              {followupSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t("followUpSave")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <TemplatePicker
         open={templateModalOpen}
         onOpenChange={setTemplateModalOpen}
         onSelect={handleSendTemplate}
+        connectionId={conversation.whatsapp_connection_id ?? null}
+        conversationId={conversation.id}
       />
 
       {/* Full-size viewer for the thread's images/videos. Renders nothing
