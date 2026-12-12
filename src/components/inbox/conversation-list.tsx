@@ -124,45 +124,72 @@ export function ConversationList({
   // resyncToken (which may not change if the parent chooses not to bump).
   const [refreshNonce, setRefreshNonce] = useState(0);
 
-  // Follow-up active state per conversation (green tick in list).
-  const [followupActiveIds, setFollowupActiveIds] = useState<Set<string>>(new Set());
+  // Keep the latest callback in a ref so the fetch effect below can
+  // have a stable, empty-dep identity. Previously the fetch useCallback
+  // depended on `onConversationsLoaded`, which depends on the parent's
+  // `deepLinkConvId` — so every URL change (including one the parent
+  // triggered via router.replace after a click) caused a fresh
+  // conversations fetch. That extra refetch was the trigger for the
+  // deep-link auto-select running a second time and wiping the active
+  // thread's messages.
+  // Mutation lives in an effect (not render) per React 19's refs rule;
+  // the fetch runs once on mount so it's fine to read the slightly
+  // older value — the very next render updates the ref for any
+  // subsequent async completion.
+  const onConversationsLoadedRef = useRef(onConversationsLoaded);
+  useEffect(() => {
+    onConversationsLoadedRef.current = onConversationsLoaded;
+  });
+
+  useEffect(() => {
+    const supabase = createClient();
+    let cancelled = false;
+
+    (async () => {
+      const { data, error } = await supabase
+        .from("conversations")
+        .select(CONVERSATION_SELECT)
+        .order("last_message_at", { ascending: false });
+
+      if (cancelled) return;
+
+      if (error) {
+        // Supabase errors have non-enumerable properties — log fields explicitly
+        console.error("Failed to fetch conversations:", {
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+          code: error.code,
+        });
+        setLoading(false);
+        return;
+      }
+
+      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
+      setLoading(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // `resyncToken` is included so the parent can force a refetch when
+    // the realtime channel reconnects or the tab regains focus — catches
+    // up on any events sent while the WS was disconnected or throttled.
+    // `refreshNonce` refetches immediately after our own bulk delete.
+  }, [resyncToken, refreshNonce]);
+
+  // Tag definitions for the filter picker — loaded once so labels/colours
+  // stay stable regardless of which conversations happen to be loaded.
   useEffect(() => {
     const supabase = createClient();
     let cancelled = false;
     (async () => {
-      const { data, error } = await supabase
-        .from("conversation_followups")
-        .select("conversation_id")
-        .eq("is_active", true);
-      if (cancelled) return;
-      if (error) { setFollowupActiveIds(new Set()); return; }
-      const ids = new Set<string>();
-      for (const row of (data ?? []) as { conversation_id: string }[]) {
-        if (row.conversation_id) ids.add(row.conversation_id);
-      }
-      setFollowupActiveIds(ids);
+      const { data } = await supabase.from("tags").select("*").order("name");
+      if (!cancelled && data) setTags(data as Tag[]);
     })();
-    return () => { cancelled = true; };
-  }, [resyncToken, refreshNonce]);
-
-  // Realtime follow-up indicator updates.
-  useEffect(() => {
-    const supabase = createClient();
-    const channel = supabase
-      .channel("conversation-followups-indicator")
-      .on("postgres_changes", { event: "*", schema: "public", table: "conversation_followups" }, (payload) => {
-        const row = (payload.new ?? payload.old) as { conversation_id?: string; is_active?: boolean } | null;
-        const id = row?.conversation_id;
-        if (!id) return;
-        setFollowupActiveIds((prev) => {
-          const next = new Set(prev);
-          const active = !!(payload.new as { is_active?: boolean } | null)?.is_active;
-          if (active) next.add(id); else next.delete(id);
-          return next;
-        });
-      })
-      .subscribe();
-    return () => { void supabase.removeChannel(channel); };
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Company options are derived from the loaded conversations — there's no
@@ -729,7 +756,6 @@ export function ConversationList({
                 selectMode={selectMode}
                 selected={selected.has(conv.id)}
                 onToggleSelect={toggleSelect}
-                followupActive={followupActiveIds.has(conv.id)}
                 t={t}
               />
             ))}
@@ -784,7 +810,6 @@ interface ConversationItemProps {
   selectMode: boolean;
   selected: boolean;
   onToggleSelect: (id: string) => void;
-  followupActive?: boolean;
   t: ReturnType<typeof useTranslations>;
 }
 
@@ -812,7 +837,6 @@ function ConversationItem({
   selectMode,
   selected,
   onToggleSelect,
-  followupActive,
   t,
 }: ConversationItemProps) {
   const contact = conversation.contact;
@@ -876,11 +900,6 @@ function ConversationItem({
             <span className="min-w-0 truncate text-sm font-medium text-foreground">
               {displayName}
             </span>
-            {followupActive && (
-              <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500" title="Follow-up active" aria-label="Follow-up active">
-                <Check className="h-2.5 w-2.5" />
-              </span>
-            )}
             {visibleTags.map((tag) => (
               <TagBadge key={tag.id} tag={tag} />
             ))}
