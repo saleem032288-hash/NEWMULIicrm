@@ -23,6 +23,7 @@ export const NOTIFICATION_SOUND_CHANGE_EVENT =
 export const NOTIFICATION_SOUND_IDS = [
   "chime",
   "bell",
+  "ringtone",
   "pop",
   "ding",
   "none",
@@ -69,6 +70,16 @@ const SOUND_PRESETS: Record<Exclude<NotificationSoundId, "none">, SoundNote[]> =
   bell: [
     { freq: 1046.5, start: 0, duration: 0.9, type: "triangle", gain: 0.15 },
     { freq: 2093, start: 0, duration: 0.45, type: "sine", gain: 0.04 },
+  ],
+  // Classic phone-style double ring (440 Hz + 480 Hz, the standard
+  // dual-tone pair), repeated twice with a short pause.
+  ringtone: [
+    { freq: 440, start: 0, duration: 0.3, type: "sine", gain: 0.1 },
+    { freq: 480, start: 0.05, duration: 0.3, type: "sine", gain: 0.1 },
+    { freq: 440, start: 0.35, duration: 0.3, type: "sine", gain: 0.1 },
+    { freq: 480, start: 0.4, duration: 0.3, type: "sine", gain: 0.1 },
+    { freq: 440, start: 0.9, duration: 0.45, type: "sine", gain: 0.1 },
+    { freq: 480, start: 0.95, duration: 0.45, type: "sine", gain: 0.1 },
   ],
   // Fast upward blip.
   pop: [
