@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { resumePendingExecution } from '@/lib/automations/engine'
+import { processDueFollowups } from '@/lib/followups/server'
 import type { AutomationContext } from '@/lib/automations/engine'
 
 /**
@@ -70,5 +71,11 @@ export async function GET(request: Request) {
     processed++
   }
 
-  return NextResponse.json({ processed })
+  let followups = { processed: 0, sent: 0, failed: 0, skipped: 0 }
+  try {
+    followups = await processDueFollowups(50)
+  } catch (e) {
+    console.error('[automations/cron] followups failed', e)
+  }
+  return NextResponse.json({ processed, followups })
 }

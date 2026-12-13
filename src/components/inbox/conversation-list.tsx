@@ -19,6 +19,7 @@ import {
   ChevronDown,
   X,
   Check,
+  CheckCircle2,
   CheckSquare,
   Trash2,
   Loader2,
@@ -114,6 +115,12 @@ export function ConversationList({
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
+  // Conversation ids that currently have follow-up switched on. Render
+  // a green tick next to the contact so agents can spot them at a glance
+  // (kept separate from contact tags, which are a different concept).
+  const [followupActiveIds, setFollowupActiveIds] = useState<Set<string>>(
+    new Set(),
+  );
 
   // Bulk delete: selection mode is scoped to the currently filtered rows.
   const [selectMode, setSelectMode] = useState(false);
@@ -146,12 +153,32 @@ export function ConversationList({
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
+      const [{ data, error }, followupRes] = await Promise.all([
+        supabase
+          .from("conversations")
+          .select(CONVERSATION_SELECT)
+          .order("last_message_at", { ascending: false }),
+        // Active follow-ups drive the green tick next to each contact.
+        // Missing migration (054) just yields an empty set.
+        supabase
+          .from("conversation_followups")
+          .select("conversation_id")
+          .eq("is_active", true),
+      ]);
 
       if (cancelled) return;
+
+      if (!followupRes.error && followupRes.data) {
+        setFollowupActiveIds(
+          new Set(
+            (followupRes.data as Array<{ conversation_id: string }>).map(
+              (row) => row.conversation_id,
+            ),
+          ),
+        );
+      } else if (followupRes.error) {
+        setFollowupActiveIds(new Set());
+      }
 
       if (error) {
         // Supabase errors have non-enumerable properties — log fields explicitly
@@ -752,6 +779,7 @@ export function ConversationList({
                     : null
                 }
                 isActive={conv.id === activeConversationId}
+                followupActive={followupActiveIds.has(conv.id)}
                 onSelect={handleSelect}
                 selectMode={selectMode}
                 selected={selected.has(conv.id)}
@@ -806,6 +834,8 @@ interface ConversationItemProps {
   /** Which connected number owns this thread (null on legacy rows). */
   connection: WhatsAppConnection | null;
   isActive: boolean;
+  /** True when smart follow-up is switched on for this conversation. */
+  followupActive: boolean;
   onSelect: (conversation: Conversation) => void;
   selectMode: boolean;
   selected: boolean;
@@ -833,6 +863,7 @@ function ConversationItem({
   conversation,
   connection,
   isActive,
+  followupActive,
   onSelect,
   selectMode,
   selected,
@@ -900,6 +931,17 @@ function ConversationItem({
             <span className="min-w-0 truncate text-sm font-medium text-foreground">
               {displayName}
             </span>
+            {/* Follow-up marker: a green tick next to the contact name,
+                intentionally not rendered as a tag chip. */}
+            {followupActive && (
+              <span
+                className="inline-flex shrink-0 items-center text-emerald-500"
+                title={t("followUpBadge")}
+                aria-label={t("followUpBadge")}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              </span>
+            )}
             {visibleTags.map((tag) => (
               <TagBadge key={tag.id} tag={tag} />
             ))}

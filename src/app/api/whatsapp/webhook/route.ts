@@ -1067,6 +1067,21 @@ async function processMessage(
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
 
+  // Smart Follow-Up: reset the per-contact follow-up timer to this latest
+  // inbound customer message (and cancel the previous pending trigger).
+  try {
+    const { resetFollowupOnInbound } = await import('@/lib/followups/server')
+    await resetFollowupOnInbound({
+      accountId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+      inboundAtIso: new Date(parseInt(message.timestamp) * 1000).toISOString(),
+      whatsappConnectionId: connectionId,
+    })
+  } catch (err) {
+    console.error('[followups] failed to reset on inbound:', err)
+  }
+
   // ============================================================
   // Flow runner dispatch.
   //

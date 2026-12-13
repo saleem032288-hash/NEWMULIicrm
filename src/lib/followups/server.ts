@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { sendMessageToConversation } from "@/lib/whatsapp/send-message";
-import { computeScheduledFor, normalizeDelayHours } from "./shared";
+import { computeScheduledFor, normalizeDelayHours, pickFollowupDefaults } from "./shared";
 
 type Db = ReturnType<typeof supabaseAdmin>;
 
@@ -45,6 +45,30 @@ export async function getFollowupByConversation(db: Db, accountId: string, conve
     .maybeSingle();
   if (error) throw error;
   return (data as FollowupRow | null) ?? null;
+}
+
+/**
+ * The account's most recently saved follow-up settings. Used as the seed
+ * for conversations that don't have their own settings yet, so users set
+ * the delay/message once and every new follow-up inherits it.
+ */
+export async function getAccountFollowupDefaults(db: Db, accountId: string) {
+  const { data, error } = await db
+    .from("conversation_followups")
+    .select("delay_hours, message_text, template_name, template_language")
+    .eq("account_id", accountId)
+    .order("updated_at", { ascending: false })
+    .limit(20);
+  // Migration not applied or query failed: follow-up simply starts unseeded.
+  if (error) return null;
+  return pickFollowupDefaults(
+    (data ?? []) as Array<{
+      delay_hours: number;
+      message_text: string;
+      template_name: string | null;
+      template_language: string | null;
+    }>,
+  );
 }
 
 export async function upsertFollowupSettings(input: {
@@ -114,7 +138,17 @@ export async function setFollowupActive(input: {
 }) {
   const db = supabaseAdmin();
   const existing = await getFollowupByConversation(db, input.accountId, input.conversationId);
-  const delayHours = normalizeDelayHours(existing?.delay_hours ?? 1);
+  // A row created by an earlier bare toggle may have no message/template.
+  // In that case treat the account's last saved settings as the source so
+  // enabling follow-up doesn't require re-entering them.
+  const existingHasContent =
+    !!existing &&
+    ((existing.message_text ?? "").trim().length > 0 || !!existing.template_name);
+  const defaults = existingHasContent
+    ? null
+    : await getAccountFollowupDefaults(db, input.accountId);
+  const seed = existingHasContent ? existing : defaults;
+  const delayHours = normalizeDelayHours(seed?.delay_hours ?? 1);
   const latestInboundAt = input.isActive
     ? (existing?.last_inbound_at ?? (await getLatestInboundAt(db, input.conversationId)))
     : null;
@@ -129,9 +163,9 @@ export async function setFollowupActive(input: {
     created_by: input.userId,
     is_active: input.isActive,
     delay_hours: delayHours,
-    message_text: existing?.message_text ?? "",
-    template_name: existing?.template_name ?? null,
-    template_language: existing?.template_language ?? null,
+    message_text: seed?.message_text ?? "",
+    template_name: seed?.template_name ?? null,
+    template_language: seed?.template_language ?? null,
     last_inbound_at: latestInboundAt,
     scheduled_for: input.isActive && latestInboundAt && !alreadySentForInbound ? computeScheduledFor(latestInboundAt, delayHours) : null,
     last_error: input.isActive ? null : (existing?.last_error ?? null),

@@ -243,7 +243,11 @@ export function MessageThread({
 
   // Smart Follow-Up (per conversation/contact)
   type FollowupState = { id?: string; is_active: boolean; delay_hours: number; message_text: string; template_name: string | null; template_language: string | null; last_inbound_at: string | null; scheduled_for: string | null; last_error: string | null; } | null;
+  type FollowupDefaults = { delay_hours: number; message_text: string; template_name: string | null; template_language: string | null } | null;
   const [followup, setFollowup] = useState<FollowupState>(null);
+  // Account-wide settings saved last, reused for conversations that have
+  // no follow-up configured yet ("set it once" behaviour).
+  const [followupDefaults, setFollowupDefaults] = useState<FollowupDefaults>(null);
   const [followupLoading, setFollowupLoading] = useState(false);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [followupSaving, setFollowupSaving] = useState(false);
@@ -261,11 +265,18 @@ export function MessageThread({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       const f = data.followup ?? null;
+      const d = data.defaults ?? null;
       setFollowup(f);
-      setFollowupDelay(Number(f?.delay_hours ?? 1));
-      setFollowupMessage(f?.message_text ?? '');
-      setFollowupTemplateName(f?.template_name ?? '');
-      setFollowupTemplateLanguage(f?.template_language ?? 'en');
+      setFollowupDefaults(d);
+      // Pre-fill the dialog with this conversation's own settings, or the
+      // account defaults when it has none yet (or only an empty toggle row).
+      const hasOwnContent =
+        !!f && (((f.message_text ?? '').trim().length > 0) || !!f.template_name);
+      const seed = hasOwnContent ? f : (d ?? f);
+      setFollowupDelay(Number(seed?.delay_hours ?? 1));
+      setFollowupMessage(seed?.message_text ?? '');
+      setFollowupTemplateName(seed?.template_name ?? '');
+      setFollowupTemplateLanguage(seed?.template_language ?? 'en');
     } catch (err) {
       console.error('Failed to load follow-up:', err);
       setFollowup(null);
@@ -273,7 +284,7 @@ export function MessageThread({
   }, []);
 
   useEffect(() => {
-    if (!conversation?.id) { setFollowup(null); return; }
+    if (!conversation?.id) { setFollowup(null); setFollowupDefaults(null); return; }
     void loadFollowup(conversation.id);
   }, [conversation?.id, loadFollowup]);
 
@@ -310,13 +321,17 @@ export function MessageThread({
   }, [followupTemplatesLoading, followupTemplates.length, conversation?.whatsapp_connection_id, conversation?.id]);
 
   const openFollowupSettings = useCallback(() => {
-    setFollowupDelay(Number(followup?.delay_hours ?? 1));
-    setFollowupMessage(followup?.message_text ?? '');
-    setFollowupTemplateName(followup?.template_name ?? '');
-    setFollowupTemplateLanguage(followup?.template_language ?? 'en');
+    const hasOwnContent =
+      !!followup &&
+      (((followup.message_text ?? '').trim().length > 0) || !!followup.template_name);
+    const seed = hasOwnContent ? followup : (followupDefaults ?? followup);
+    setFollowupDelay(Number(seed?.delay_hours ?? 1));
+    setFollowupMessage(seed?.message_text ?? '');
+    setFollowupTemplateName(seed?.template_name ?? '');
+    setFollowupTemplateLanguage(seed?.template_language ?? 'en');
     setFollowupOpen(true);
     void loadFollowupTemplates();
-  }, [followup, loadFollowupTemplates]);
+  }, [followup, followupDefaults, loadFollowupTemplates]);
 
   const handleToggleFollowup = useCallback(async () => {
     if (!conversation || followupSaving) return;
@@ -345,14 +360,27 @@ export function MessageThread({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setFollowup(data.followup ?? null);
+      const saved = data.followup ?? null;
+      setFollowup(saved);
+      if (saved) {
+        // Saving settings updates the account-wide defaults too, so the
+        // next conversation inherits them without re-configuring.
+        setFollowupDefaults({
+          delay_hours: saved.delay_hours,
+          message_text: saved.message_text,
+          template_name: saved.template_name,
+          template_language: saved.template_language,
+        });
+      }
       toast.success(t('followUpSaved'));
       setFollowupOpen(false);
+      // List badge (green tick) reflects this conversation's state.
+      onRefresh?.();
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'unknown error';
       toast.error(t('followUpSaveFailed', { reason }));
     } finally { setFollowupSaving(false); }
-  }, [conversation, followup?.is_active, followupDelay, followupMessage, followupTemplateName, followupTemplateLanguage, followupSaving, t]);
+  }, [conversation, followup?.is_active, followupDelay, followupMessage, followupTemplateName, followupTemplateLanguage, followupSaving, onRefresh, t]);
   const handleToggleBlock = useCallback(async () => {
     if (!contactId || blockSaving) return;
     setBlockSaving(true);
@@ -1195,8 +1223,9 @@ export function MessageThread({
           )}
 
           {/* Smart Follow-Up — per-contact toggle + settings. Placed next to
-              Reload. Inactive: one click activates (checkmark) + opens settings.
-              Active: click opens menu with Settings / Deactivate. */}
+              Reload. Inactive: one click activates immediately using the
+              account's saved settings. Active: click opens menu with
+              Settings / Deactivate. */}
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={followupSaving || followupLoading}
@@ -1209,12 +1238,20 @@ export function MessageThread({
                   : "text-muted-foreground hover:text-foreground",
               )}
               onClick={async (e) => {
-                // When inactive, activate immediately (one-click) and open settings.
+                // When inactive, activate immediately (one click) using the
+                // saved account settings — no settings dialog on every turn.
                 if (!(followup?.is_active ?? false)) {
                   e.preventDefault();
                   if (!conversation || followupSaving || followupLoading) return;
+                  // First-time setup only: if nothing is configured yet, open
+                  // the dialog so the user can save the message once.
+                  const hasSavedSettings =
+                    !!((followup?.message_text ?? '').trim()) ||
+                    !!followup?.template_name ||
+                    !!((followupDefaults?.message_text ?? '').trim()) ||
+                    !!followupDefaults?.template_name;
                   await handleToggleFollowup();
-                  openFollowupSettings();
+                  if (!hasSavedSettings) openFollowupSettings();
                 }
                 // When active, DropdownMenu opens (deactivate/settings options).
               }}
@@ -1230,18 +1267,24 @@ export function MessageThread({
                 </span>
               )}
             </DropdownMenuTrigger>
-            {(followup?.is_active ?? false) && (
-              <DropdownMenuContent align="end" className="border-border bg-popover">
-                <DropdownMenuItem onClick={openFollowupSettings} className="text-sm">
-                  <Clock3 className="mr-2 h-3.5 w-3.5" />
-                  {t("followUpTitle")}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator className="bg-border" />
-                <DropdownMenuItem onClick={() => void handleToggleFollowup()} className="text-sm text-red-400">
-                  {t("followUpDeactivate")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            )}
+            <DropdownMenuContent align="end" className="border-border bg-popover">
+              <DropdownMenuItem onClick={openFollowupSettings} className="text-sm">
+                <Clock3 className="mr-2 h-3.5 w-3.5" />
+                {t("followUpTitle")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="bg-border" />
+              <DropdownMenuItem
+                onClick={() => void handleToggleFollowup()}
+                className={cn(
+                  "text-sm",
+                  (followup?.is_active ?? false) && "text-red-400",
+                )}
+              >
+                {(followup?.is_active ?? false)
+                  ? t("followUpDeactivate")
+                  : t("followUpActivate")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
           </DropdownMenu>
 
           {/* Block / unblock the contact. Blocking keeps the history
@@ -1536,6 +1579,9 @@ export function MessageThread({
             <DialogDescription>{t("followUpDesc")}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
+            <p className="rounded-md border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-500">
+              {t("followUpDefaultsNote")}
+            </p>
             <div className="flex items-center justify-between rounded-md border border-border bg-muted/30 px-3 py-2">
               <div>
                 <p className="text-sm font-medium text-foreground">{(followup?.is_active ?? false) ? t("followUpStatusActive") : t("followUpStatusInactive")}</p>

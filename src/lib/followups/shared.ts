@@ -38,3 +38,46 @@ export function isDue(scheduledForIso: string | null, now = Date.now()): boolean
   const t = new Date(scheduledForIso).getTime();
   return Number.isFinite(t) && t <= now;
 }
+
+/**
+ * Account-wide follow-up defaults (the settings the user saved last).
+ * They are reused when follow-up is switched on for a conversation that
+ * has no settings of its own yet, so the user only configures once.
+ */
+export interface FollowupDefaults {
+  delay_hours: number;
+  message_text: string;
+  template_name: string | null;
+  template_language: string | null;
+}
+
+/**
+ * Picks the newest row that actually carries a message or a template.
+ * Rows created by a bare toggle have empty text, so skipping them keeps
+ * the "last saved settings" meaningful.
+ */
+export function pickFollowupDefaults(
+  rows:
+    | ReadonlyArray<{
+        delay_hours: number;
+        message_text: string;
+        template_name: string | null;
+        template_language: string | null;
+      }>
+    | null
+    | undefined,
+): FollowupDefaults | null {
+  if (!rows?.length) return null;
+  for (const row of rows) {
+    const hasMessage = (row.message_text ?? "").trim().length > 0;
+    if (hasMessage || row.template_name) {
+      return {
+        delay_hours: normalizeDelayHours(row.delay_hours),
+        message_text: row.message_text ?? "",
+        template_name: row.template_name ?? null,
+        template_language: row.template_language ?? null,
+      };
+    }
+  }
+  return null;
+}

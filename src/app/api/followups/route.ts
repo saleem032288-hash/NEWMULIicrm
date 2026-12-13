@@ -1,6 +1,7 @@
 ﻿import { NextResponse } from "next/server";
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
-import { getFollowupByConversation, setFollowupActive, upsertFollowupSettings } from "@/lib/followups/server";
+import { setFollowupActive, upsertFollowupSettings } from "@/lib/followups/server";
+import { pickFollowupDefaults } from "@/lib/followups/shared";
 
 export const dynamic = "force-dynamic";
 
@@ -38,7 +39,24 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ followup: data ?? null, conversation: conv });
+    // Account-wide defaults (last saved settings) so the dialog can
+    // pre-fill for a conversation that has no follow-up configured yet.
+    const { data: recentRows } = await supabase
+      .from("conversation_followups")
+      .select("delay_hours, message_text, template_name, template_language")
+      .eq("account_id", accountId)
+      .order("updated_at", { ascending: false })
+      .limit(20);
+    const defaults = pickFollowupDefaults(
+      (recentRows ?? []) as Array<{
+        delay_hours: number;
+        message_text: string;
+        template_name: string | null;
+        template_language: string | null;
+      }>,
+    );
+
+    return NextResponse.json({ followup: data ?? null, conversation: conv, defaults });
   } catch (err) {
     return toErrorResponse(err);
   }
