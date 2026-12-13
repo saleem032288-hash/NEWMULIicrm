@@ -247,6 +247,16 @@ export function TemplateManager() {
     }
   }
 
+  // Only show templates that belong to the selected WhatsApp number.
+  // Templates are scoped per connection (migration 049) and the header
+  // selector already controls sync/submit, so the list must follow it too.
+  const visibleTemplates = useMemo(() => {
+    if (!connectionId) return templates;
+    return templates.filter(
+      (template) => template.whatsapp_connection_id === connectionId,
+    );
+  }, [templates, connectionId]);
+
   function buildSubmitPayload() {
     const sample_values: TemplateSampleValues = {};
     if (form.body_samples.some((v) => v.trim())) {
@@ -601,7 +611,7 @@ export function TemplateManager() {
         }
       />
 
-      {templates.length === 0 ? (
+      {visibleTemplates.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12 text-center">
             <p className="text-muted-foreground text-sm">{t('noTemplates')}</p>
@@ -612,7 +622,7 @@ export function TemplateManager() {
         </Card>
       ) : (
         <div className="grid gap-3 xl:grid-cols-2">
-          {templates.map((template) => {
+          {visibleTemplates.map((template) => {
             const statusKey = template.status || 'DRAFT';
             const status = templateStatusConfig[statusKey];
             return (
