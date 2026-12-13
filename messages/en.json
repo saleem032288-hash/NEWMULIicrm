@@ -1929,6 +1929,7 @@
             "soundChime": "Chime",
             "soundBell": "Bell",
             "soundRingtone": "Ringtone",
+            "soundLoud": "Loud alert",
             "soundPop": "Pop",
             "soundDing": "Ding",
             "soundNone": "No sound",

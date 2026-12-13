@@ -43,6 +43,7 @@ const SOUND_LABEL_KEYS: Record<NotificationSoundId, string> = {
   chime: 'soundChime',
   bell: 'soundBell',
   ringtone: 'soundRingtone',
+  loud: 'soundLoud',
   pop: 'soundPop',
   ding: 'soundDing',
   none: 'soundNone',

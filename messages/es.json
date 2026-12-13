@@ -1929,6 +1929,7 @@
             "soundChime": "Timbre",
             "soundBell": "Campana",
             "soundRingtone": "Tono de llamada",
+            "soundLoud": "Alerta fuerte",
             "soundPop": "Pop",
             "soundDing": "Ding",
             "soundNone": "Sin sonido",

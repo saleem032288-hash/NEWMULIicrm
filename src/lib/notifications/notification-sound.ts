@@ -24,6 +24,7 @@ export const NOTIFICATION_SOUND_IDS = [
   "chime",
   "bell",
   "ringtone",
+  "loud",
   "pop",
   "ding",
   "none",
@@ -80,6 +81,14 @@ const SOUND_PRESETS: Record<Exclude<NotificationSoundId, "none">, SoundNote[]> =
     { freq: 480, start: 0.4, duration: 0.3, type: "sine", gain: 0.1 },
     { freq: 440, start: 0.9, duration: 0.45, type: "sine", gain: 0.1 },
     { freq: 480, start: 0.95, duration: 0.45, type: "sine", gain: 0.1 },
+  ],
+  // Noticeably louder three-beep alert for busy environments. Uses a
+  // brighter triangle wave and roughly double the gain of the others.
+  loud: [
+    { freq: 1568, start: 0, duration: 0.18, type: "triangle", gain: 0.32 },
+    { freq: 1568, start: 0.24, duration: 0.18, type: "triangle", gain: 0.32 },
+    { freq: 1568, start: 0.48, duration: 0.26, type: "triangle", gain: 0.32 },
+    { freq: 784, start: 0, duration: 0.74, type: "sine", gain: 0.12 },
   ],
   // Fast upward blip.
   pop: [
