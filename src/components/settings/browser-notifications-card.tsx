@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useSyncExternalStore } from 'react';
-import { Bell, BellRing, CircleAlert, Loader2 } from 'lucide-react';
+import { Bell, BellRing, CircleAlert, Loader2, Volume2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
 
@@ -13,14 +13,39 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { useBrowserNotifyPref } from '@/hooks/use-browser-notifications';
+import {
+  useBrowserNotifyPref,
+  useNotificationSoundPref,
+} from '@/hooks/use-browser-notifications';
 import {
   BROWSER_NOTIFY_CHANGE_EVENT,
   getNotificationPermission,
   writeBrowserNotifyPref,
   type BrowserNotifyPermission,
 } from '@/lib/notifications/browser-notify';
+import {
+  NOTIFICATION_SOUND_IDS,
+  normalizeNotificationSound,
+  playNotificationSound,
+  writeNotificationSound,
+  type NotificationSoundId,
+} from '@/lib/notifications/notification-sound';
+
+const SOUND_LABEL_KEYS: Record<NotificationSoundId, string> = {
+  chime: 'soundChime',
+  bell: 'soundBell',
+  pop: 'soundPop',
+  ding: 'soundDing',
+  none: 'soundNone',
+};
 
 // `Notification.permission` has no change event of its own. Re-read it
 // whenever the tab regains focus (the user may have flipped the site
@@ -48,6 +73,7 @@ const serverPermission = (): BrowserNotifyPermission => 'unsupported';
 export function BrowserNotificationsCard({ className }: { className?: string }) {
   const t = useTranslations('Settings.browserNotifications');
   const enabled = useBrowserNotifyPref();
+  const sound = useNotificationSoundPref();
   const permission = useSyncExternalStore(
     subscribePermission,
     getNotificationPermission,
@@ -161,6 +187,54 @@ export function BrowserNotificationsCard({ className }: { className?: string }) 
             </Button>
           </>
         )}
+
+        {/* Sound is independent of the desktop-permission gate: the
+            player uses Web Audio, so it works even where the
+            Notifications API does not, and needs no permission. */}
+        <div className="space-y-3 rounded-md border border-border p-3">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-foreground">
+              {t('soundLabel')}
+            </p>
+            <p className="text-xs text-muted-foreground">{t('soundDesc')}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={sound}
+              onValueChange={(val) => {
+                const next = normalizeNotificationSound(val as string);
+                writeNotificationSound(next);
+                // Immediate feedback so picking a preset previews it.
+                void playNotificationSound(next);
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-40"
+                aria-label={t('soundLabel')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {NOTIFICATION_SOUND_IDS.map((id) => (
+                  <SelectItem key={id} value={id}>
+                    {t(SOUND_LABEL_KEYS[id])}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void playNotificationSound(sound)}
+              disabled={sound === 'none'}
+            >
+              <Volume2 className="size-4" />
+              {t('soundPreview')}
+            </Button>
+          </div>
+        </div>
       </CardContent>
     </Card>
   );

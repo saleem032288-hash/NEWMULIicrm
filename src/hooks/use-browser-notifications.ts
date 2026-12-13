@@ -17,8 +17,17 @@ import {
   viewedConversationFromLocation,
   type NotificationLabels,
 } from "@/lib/notifications/browser-notify";
+import {
+  DEFAULT_NOTIFICATION_SOUND,
+  playNotificationSound,
+  readNotificationSound,
+  subscribeNotificationSound,
+  unlockNotificationAudio,
+  type NotificationSoundId,
+} from "@/lib/notifications/notification-sound";
 
 const serverSnapshot = () => false;
+const soundServerSnapshot = () => DEFAULT_NOTIFICATION_SOUND;
 
 /**
  * The device-scoped "browser notifications" opt-in, kept in sync with
@@ -29,6 +38,18 @@ export function useBrowserNotifyPref(): boolean {
     subscribeBrowserNotifyPref,
     readBrowserNotifyPref,
     serverSnapshot,
+  );
+}
+
+/**
+ * The device-scoped notification sound, kept in sync with localStorage
+ * across this tab (settings picker) and other tabs.
+ */
+export function useNotificationSoundPref(): NotificationSoundId {
+  return useSyncExternalStore(
+    subscribeNotificationSound,
+    readNotificationSound,
+    soundServerSnapshot,
   );
 }
 
@@ -45,11 +66,17 @@ export function useBrowserNotifyPref(): boolean {
  * Own channel name so it coexists with the inbox page's subscription
  * and the sidebar's unread counters.
  *
+ * Also plays the selected notification sound for the same events. The
+ * two channels are independent: a user can keep the sound on without
+ * allowing desktop notifications (or vice versa).
+ *
  * Fires only while a dashboard tab is open — there is no service worker
  * or Web Push here, so a closed browser stays quiet.
  */
 export function useBrowserNotifications(): void {
   const enabled = useBrowserNotifyPref();
+  const sound = useNotificationSoundPref();
+  const soundEnabled = sound !== "none";
   const router = useRouter();
   const t = useTranslations("Settings.browserNotifications.labels");
 
@@ -69,16 +96,35 @@ export function useBrowserNotifications(): void {
     };
   });
 
+  // Latest selected preset, read inside the callback so changing the
+  // sound from the settings page doesn't re-open the Realtime channel.
+  const soundRef = useRef<NotificationSoundId>(sound);
+  useEffect(() => {
+    soundRef.current = sound;
+  });
+
   // Message ids already handled, for replay dedupe. Survives re-renders,
   // pruned by shouldNotifyForMessage.
   const seenRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    if (!enabled) return;
-    if (getNotificationPermission() === "unsupported") return;
+    if (!enabled && !soundEnabled) return;
+    // Notification-only users on a browser without the API have nothing
+    // to set up. Sound-only users still need a channel, so only bail
+    // when desktop notifications are the sole reason for listening.
+    if (!soundEnabled && getNotificationPermission() === "unsupported") return;
 
     const supabase = createClient();
     let cancelled = false;
+
+    // Browsers create an AudioContext suspended until a user gesture.
+    // Unlock it on the first interaction so alerts arriving later can
+    // actually make a sound.
+    const unlock = () => {
+      void unlockNotificationAudio();
+    };
+    window.addEventListener("pointerdown", unlock, { once: true, passive: true });
+    window.addEventListener("keydown", unlock, { once: true });
 
     const notify = async (msg: Message) => {
       // One small select to put the contact's name in the title. A
@@ -125,11 +171,8 @@ export function useBrowserNotifications(): void {
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
         (payload) => {
-          // Re-check every time: the user can revoke permission in the
-          // browser without the preference flipping.
-          if (getNotificationPermission() !== "granted") return;
           const msg = payload.new as Message;
-          const shouldNotify = shouldNotifyForMessage(msg, {
+          const shouldAlert = shouldNotifyForMessage(msg, {
             documentVisible: document.visibilityState === "visible",
             viewingConversationId: viewedConversationFromLocation(
               window.location.pathname,
@@ -137,7 +180,17 @@ export function useBrowserNotifications(): void {
             ),
             seen: seenRef.current,
           });
-          if (!shouldNotify) return;
+          if (!shouldAlert) return;
+
+          // Sound is independent of the desktop notification pref, but
+          // shares the same "don't ping for the open conversation" rule.
+          const soundId = soundRef.current;
+          if (soundId !== "none") void playNotificationSound(soundId);
+
+          if (!enabled) return;
+          // Re-check every time: the user can revoke permission in the
+          // browser without the preference flipping.
+          if (getNotificationPermission() !== "granted") return;
           void notify(msg);
         },
       )
@@ -145,7 +198,9 @@ export function useBrowserNotifications(): void {
 
     return () => {
       cancelled = true;
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
       supabase.removeChannel(channel);
     };
-  }, [enabled, router]);
+  }, [enabled, soundEnabled, router]);
 }
